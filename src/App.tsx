@@ -1,6 +1,7 @@
-import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { AnalyticsLineChart, type AnalyticsLineSeries } from "./AnalyticsLineChart";
 import { getRestaurantPublicPath } from "./lib/restaurant-url";
+import { QRCodeSVG } from "qrcode.react";
 import {
   Activity,
   ArrowUpRight,
@@ -13,9 +14,11 @@ import {
   CircleHelp,
   CircleDollarSign,
   ClipboardList,
+  Download,
   Drumstick,
   Eye,
   Fish,
+  Heart,
   History,
   Home,
   ImagePlus,
@@ -29,6 +32,8 @@ import {
   Pencil,
   Phone,
   Plus,
+  Printer,
+  QrCode,
   Search,
   Settings,
   ShieldCheck,
@@ -106,9 +111,57 @@ const restaurantLoadingMessages = [
   "On vérifie les menus… pas question de vous servir une page vide !",
   "La connexion prend son temps : elle doit choisir son plat.",
 ];
+const menuLoadingMessages = [
+  "Chargement du menu…",
+  "Le chef cherche où il a rangé le menu…",
+  "On réveille les plats, ils faisaient la sieste…",
+  "Le cuisinier goûte tout… juste pour vérifier !",
+  "On met les assiettes en rang, ça va arriver…",
+  "Le menu sort du four dans un instant !",
+  "Même le serveur court pour vous l’apporter…",
+  "Ça mijote… et votre appétit aussi ?",
+  "Un dernier coup de torchon sur le menu…",
+];
+function useAnimatedLoadingMessage(isLoading: boolean, messages: readonly string[]) {
+  const [messageIndex, setMessageIndex] = useState(0);
+  const [typedMessage, setTypedMessage] = useState("");
+
+  useEffect(() => {
+    if (!isLoading) {
+      setMessageIndex(0);
+      setTypedMessage("");
+      return;
+    }
+
+    const currentMessage = messages[messageIndex];
+    if (typedMessage.length < currentMessage.length) {
+      const timeoutId = window.setTimeout(() => {
+        setTypedMessage(currentMessage.slice(0, typedMessage.length + 1));
+      }, 34);
+      return () => window.clearTimeout(timeoutId);
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      setMessageIndex((currentIndex) => (currentIndex + 1) % messages.length);
+      setTypedMessage("");
+    }, 1500);
+    return () => window.clearTimeout(timeoutId);
+  }, [isLoading, messageIndex, messages, typedMessage]);
+
+  return { messageIndex, typedMessage };
+}
 const parseSuspensionContacts = (value: string) =>
   [...new Set(value.split(/[\n,;]+/).map((number) => number.trim()).filter(Boolean))];
 const getTelephoneHref = (number: string) => number.replace(/[^\d+]/g, "");
+const getRestaurantQrUrl = (restaurantId: number) =>
+  `https://www.menusokone.com/?restaurant_id=${restaurantId}`;
+const formatLikeCount = (count: number) =>
+  new Intl.NumberFormat("en", {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  })
+    .format(count)
+    .replace(/k$/, "K");
 
 const subscriptionPlans: Array<{
   id: SubscriptionPlan;
@@ -282,7 +335,15 @@ const ADMIN_EMAIL = "lamine180903@gmail.com";
 const ADMIN_PASSWORD = "Lamine180903";
 const RESTAURANT_CREDENTIALS_KEY = "sokone-restaurant-credentials";
 const RESTAURANTS_CACHE_KEY = "sokone-restaurants-cache-v1";
+const PUBLIC_LIKE_VISITOR_ID_KEY = "sokone-public-like-visitor-id";
 const menuIdCache = new Map<number, number>();
+const createPublicLikeVisitorId = () => {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+};
 const normalizeRestaurantEmail = (email: string) => email.trim().toLowerCase();
 type CachedRestaurant = Omit<Restaurant, "status" | "is_suspended"> & {
   status: Restaurant["status"] | "active" | "suspended";
@@ -473,8 +534,6 @@ function App() {
   const [isLoading, setIsLoading] = useState(
     () => Boolean(supabase),
   );
-  const [loadingMessageIndex, setLoadingMessageIndex] = useState(0);
-  const [typedLoadingMessage, setTypedLoadingMessage] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [homeRestaurantSearch, setHomeRestaurantSearch] = useState("");
@@ -486,12 +545,37 @@ function App() {
   const [showHome, setShowHome] = useState(true);
   const [isHomeHeaderCompact, setIsHomeHeaderCompact] = useState(false);
   const [isHomeBottomNavHidden, setIsHomeBottomNavHidden] = useState(false);
+  const [publicLikeVisitorId, setPublicLikeVisitorId] = useState<string | null>(null);
+  const [restaurantLikeStats, setRestaurantLikeStats] = useState<
+    Record<number, { count: number; liked: boolean }>
+  >({});
+  const [restaurantLikeGrowth, setRestaurantLikeGrowth] = useState<
+    Array<{ date: string; count: number }>
+  >([]);
+  const [isRestaurantLikeGrowthLoading, setIsRestaurantLikeGrowthLoading] = useState(false);
+  const [restaurantLikeGrowthError, setRestaurantLikeGrowthError] = useState("");
+  const [pendingRestaurantLikeIds, setPendingRestaurantLikeIds] = useState<number[]>([]);
+  const [isRestaurantLikesLoading, setIsRestaurantLikesLoading] = useState(true);
+  const [restaurantLikeError, setRestaurantLikeError] = useState("");
+  const [likeAnimation, setLikeAnimation] = useState<{
+    restaurantId: number;
+    key: number;
+  } | null>(null);
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
   const [siteSettingsDraft, setSiteSettingsDraft] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
   const [isSiteSettingsLoading, setIsSiteSettingsLoading] = useState(Boolean(supabase));
   const [isSavingSiteSettings, setIsSavingSiteSettings] = useState(false);
   const [siteSettingsError, setSiteSettingsError] = useState("");
   const [siteSettingsMessage, setSiteSettingsMessage] = useState("");
+  const [restaurantOrderDraft, setRestaurantOrderDraft] = useState<number[]>([]);
+  const [isSavingRestaurantOrder, setIsSavingRestaurantOrder] = useState(false);
+  const [restaurantOrderError, setRestaurantOrderError] = useState("");
+  const [restaurantOrderMessage, setRestaurantOrderMessage] = useState("");
+  const [restaurantOrderAnimation, setRestaurantOrderAnimation] = useState<{
+    restaurantId: number;
+    direction: -1 | 1;
+  } | null>(null);
+  const restaurantOrderItemRefs = useRef(new Map<number, HTMLLIElement>());
   const [isAuthenticated, setIsAuthenticated] = useState(
     () => sessionStorage.getItem("sokone-admin-auth") === "true",
   );
@@ -616,6 +700,8 @@ function App() {
   const [publicMenuDishes, setPublicMenuDishes] = useState<Dish[]>([]);
   const [isPublicMenuLoading, setIsPublicMenuLoading] = useState(false);
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
+  const orderPanelRef = useRef<HTMLFormElement | null>(null);
+  const shouldScrollToOrderForm = useRef(false);
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [isDeliverySelected, setIsDeliverySelected] = useState(false);
@@ -653,8 +739,9 @@ function App() {
     null,
   );
   const [adminPage, setAdminPage] = useState<
-    "dashboard" | "restaurants" | "menus" | "orders" | "reviews" | "subscriptions" | "views" | "dish_stats"
+    "dashboard" | "restaurants" | "menus" | "orders" | "reviews" | "subscriptions" | "views" | "dish_stats" | "qrcode"
   >("dashboard");
+  const [qrPageError, setQrPageError] = useState("");
   const [adminTopDishes, setAdminTopDishes] = useState<RestaurantTopDishStat[]>([]);
   const [isAdminTopDishesLoading, setIsAdminTopDishesLoading] = useState(false);
   const [adminTopDishesError, setAdminTopDishesError] = useState("");
@@ -671,31 +758,22 @@ function App() {
     !showOrders &&
     !showRestaurateur &&
     (showHome || isAuthenticated);
+  const {
+    messageIndex: loadingMessageIndex,
+    typedMessage: typedLoadingMessage,
+  } = useAnimatedLoadingMessage(isPublicInitialLoading, restaurantLoadingMessages);
+  const {
+    messageIndex: menuLoadingMessageIndex,
+    typedMessage: typedMenuLoadingMessage,
+  } = useAnimatedLoadingMessage(
+    isPublicMenuLoading && modal === "details" && !showRestaurateur,
+    menuLoadingMessages,
+  );
   useEffect(() => {
-    if (!isPublicInitialLoading) {
-      setLoadingMessageIndex(0);
-      setTypedLoadingMessage("");
-      return;
-    }
-
-    const currentMessage = restaurantLoadingMessages[loadingMessageIndex];
-    if (typedLoadingMessage.length < currentMessage.length) {
-      const timeoutId = window.setTimeout(() => {
-        setTypedLoadingMessage(
-          currentMessage.slice(0, typedLoadingMessage.length + 1),
-        );
-      }, 34);
-      return () => window.clearTimeout(timeoutId);
-    }
-
-    const timeoutId = window.setTimeout(() => {
-      setLoadingMessageIndex(
-        (currentIndex) => (currentIndex + 1) % restaurantLoadingMessages.length,
-      );
-      setTypedLoadingMessage("");
-    }, 1500);
+    if (!likeAnimation) return;
+    const timeoutId = window.setTimeout(() => setLikeAnimation(null), 700);
     return () => window.clearTimeout(timeoutId);
-  }, [isPublicInitialLoading, loadingMessageIndex, typedLoadingMessage]);
+  }, [likeAnimation]);
   const publicAnalyticsTarget = useMemo(() => {
     if (
       showRestaurateur ||
@@ -1222,6 +1300,80 @@ function App() {
     }
   };
 
+  const moveRestaurantInOrder = (restaurantId: number, direction: -1 | 1) => {
+    const currentIndex = restaurantOrderDraft.indexOf(restaurantId);
+    const targetIndex = currentIndex + direction;
+    if (currentIndex < 0 || targetIndex < 0 || targetIndex >= restaurantOrderDraft.length) {
+      return;
+    }
+
+    const next = [...restaurantOrderDraft];
+    [next[currentIndex], next[targetIndex]] = [next[targetIndex], next[currentIndex]];
+    setRestaurantOrderDraft(next);
+    setRestaurantOrderAnimation({
+      restaurantId,
+      direction,
+    });
+    setRestaurantOrderError("");
+    setRestaurantOrderMessage(
+      `${restaurants.find((restaurant) => restaurant.id === restaurantId)?.name ?? "Le restaurant"} a été ${
+        direction === -1 ? "monté" : "descendu"
+      } à la position ${targetIndex + 1}. Enregistrez l’ordre pour l’appliquer sur l’accueil.`,
+    );
+  };
+
+  const saveRestaurantOrder = async () => {
+    if (!supabase) {
+      setRestaurantOrderError("La connexion à la base de données est indisponible.");
+      return;
+    }
+
+    const availableIds = new Set(restaurants.map((restaurant) => restaurant.id));
+    const uniqueDraftIds = restaurantOrderDraft.filter(
+      (id, index) => availableIds.has(id) && restaurantOrderDraft.indexOf(id) === index,
+    );
+    const draftIds = new Set(uniqueDraftIds);
+    const orderedIds = [
+      ...uniqueDraftIds,
+      ...restaurants
+        .map((restaurant) => restaurant.id)
+        .filter((id) => !draftIds.has(id)),
+    ];
+
+    setIsSavingRestaurantOrder(true);
+    setRestaurantOrderError("");
+    setRestaurantOrderMessage("");
+    try {
+      const { error: saveError } = await supabase.rpc(
+        "set_restaurant_display_order",
+        { p_restaurant_ids: orderedIds },
+      );
+      if (saveError) {
+        throw saveError;
+      }
+
+      const restaurantsById = new Map(
+        restaurants.map((restaurant) => [restaurant.id, restaurant]),
+      );
+      setRestaurants(
+        orderedIds.flatMap((id) => {
+          const restaurant = restaurantsById.get(id);
+          return restaurant ? [restaurant] : [];
+        }),
+      );
+      setRestaurantOrderDraft(orderedIds);
+      setRestaurantOrderMessage("L’ordre des restaurants a été enregistré.");
+    } catch (saveError) {
+      setRestaurantOrderError(
+        `Impossible d’enregistrer l’ordre : ${
+          saveError instanceof Error ? saveError.message : "erreur inconnue"
+        }. Vérifiez que la migration du schéma Supabase a été appliquée.`,
+      );
+    } finally {
+      setIsSavingRestaurantOrder(false);
+    }
+  };
+
   const persistRestaurantCredentials = async (
     email: string,
     password: string,
@@ -1271,6 +1423,26 @@ function App() {
   }, [restaurants]);
 
   useEffect(() => {
+    try {
+      const savedVisitorId = localStorage.getItem(PUBLIC_LIKE_VISITOR_ID_KEY);
+      if (savedVisitorId && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(savedVisitorId)) {
+        setPublicLikeVisitorId(savedVisitorId);
+        return;
+      }
+
+      const visitorId = createPublicLikeVisitorId();
+      localStorage.setItem(PUBLIC_LIKE_VISITOR_ID_KEY, visitorId);
+      setPublicLikeVisitorId(visitorId);
+    } catch (visitorError) {
+      console.warn("Impossible de préparer l’identifiant anonyme des mentions J’aime.", visitorError);
+      setRestaurantLikeError(
+        "Impossible d’activer les mentions J’aime : le stockage du navigateur est indisponible.",
+      );
+      setIsRestaurantLikesLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
     const loadRestaurants = async () => {
       if (supabase === null) {
         setIsLoading(false);
@@ -1280,14 +1452,16 @@ function App() {
       const { data, error: queryError } = await supabase
         .from("restaurants")
         .select(
-          "id, name, status, is_suspended, phone, address, position, owner_email, photo_url, subscription_plan, created_at",
+          "id, name, status, is_suspended, phone, address, position, owner_email, photo_url, subscription_plan, display_order, created_at",
         )
+        .order("display_order", { ascending: true })
         .order("created_at", { ascending: true });
 
       if (queryError) {
         const columnMissing = queryError.message.includes("subscription_plan");
+        const displayOrderMissing = queryError.message.includes("display_order");
         setSubscriptionPlanSupported(!columnMissing);
-        if (!columnMissing) {
+        if (!columnMissing && !displayOrderMissing) {
           setError(
             "Les données Supabase sont indisponibles pour le moment. Vérifiez les politiques de lecture de la table restaurants.",
           );
@@ -1325,29 +1499,31 @@ function App() {
           setError(
             columnMissing
               ? "La colonne subscription_plan n’existe pas encore dans votre base Supabase. Appliquez la migration SQL pour activer les abonnements."
-              : null,
+              : displayOrderMissing
+                ? "La colonne display_order n’existe pas encore dans votre base Supabase. Appliquez la migration SQL du schéma pour activer le classement des restaurants."
+                : null,
           );
         }
       } else if (data) {
         setSubscriptionPlanSupported(true);
-        setRestaurants(
-          data.map((restaurant) => ({
-            id: restaurant.id,
-            name: restaurant.name,
-            phone: restaurant.phone ?? "+221 77 000 00 00",
-            address: restaurant.address ?? "Sokone, Sénégal",
-            position: restaurant.position ?? "14.0800, -16.3700",
-            email: restaurant.owner_email ?? "contact@menu-sokone.sn",
-            photo_url: restaurant.photo_url ?? "",
-            subscription_plan: restaurant.subscription_plan === "success" || restaurant.subscription_plan === "leader" ? restaurant.subscription_plan : "visibility",
-            status: restaurant.status === "Ouvert" ? "open" : "closed",
-            is_suspended: restaurant.is_suspended,
-            joined: new Date(restaurant.created_at).toLocaleDateString(
-              "fr-FR",
-              { day: "2-digit", month: "long", year: "numeric" },
-            ),
-          })),
-        );
+        const loadedRestaurants: Restaurant[] = data.map((restaurant): Restaurant => ({
+          id: restaurant.id,
+          name: restaurant.name,
+          phone: restaurant.phone ?? "+221 77 000 00 00",
+          address: restaurant.address ?? "Sokone, Sénégal",
+          position: restaurant.position ?? "14.0800, -16.3700",
+          email: restaurant.owner_email ?? "contact@menu-sokone.sn",
+          photo_url: restaurant.photo_url ?? "",
+          subscription_plan: restaurant.subscription_plan === "success" || restaurant.subscription_plan === "leader" ? restaurant.subscription_plan : "visibility",
+          status: restaurant.status === "Ouvert" ? "open" : "closed",
+          is_suspended: restaurant.is_suspended,
+          joined: new Date(restaurant.created_at).toLocaleDateString(
+            "fr-FR",
+            { day: "2-digit", month: "long", year: "numeric" },
+          ),
+        }));
+        setRestaurants(loadedRestaurants);
+        setRestaurantOrderDraft(loadedRestaurants.map((restaurant) => restaurant.id));
       }
 
       setIsLoading(false);
@@ -1362,6 +1538,209 @@ function App() {
       setIsLoading(false);
     });
   }, []);
+
+  useEffect(() => {
+    const availableIds = new Set(restaurants.map((restaurant) => restaurant.id));
+    setRestaurantOrderDraft((current) => {
+      const retainedIds = current.filter((id) => availableIds.has(id));
+      const retainedSet = new Set(retainedIds);
+      return [
+        ...retainedIds,
+        ...restaurants
+          .map((restaurant) => restaurant.id)
+          .filter((id) => !retainedSet.has(id)),
+      ];
+    });
+  }, [restaurants]);
+
+  useEffect(() => {
+    if (!restaurantOrderAnimation || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return;
+    }
+
+    const element = restaurantOrderItemRefs.current.get(restaurantOrderAnimation.restaurantId);
+    if (!element || typeof element.animate !== "function") return;
+
+    element.getAnimations().forEach((animation) => animation.cancel());
+    const animation = element.animate(
+      [
+        {
+          transform: `translateY(${restaurantOrderAnimation.direction === -1 ? "12px" : "-12px"})`,
+          backgroundColor: "#fff0e8",
+          boxShadow: "0 0 0 2px rgba(236, 137, 94, 0.22)",
+        },
+        {
+          transform: "translateY(0)",
+          backgroundColor: "#fafbfd",
+          boxShadow: "0 0 0 0 rgba(236, 137, 94, 0)",
+        },
+      ],
+      { duration: 900, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+    );
+
+    return () => animation.cancel();
+  }, [restaurantOrderAnimation]);
+
+  useEffect(() => {
+    const client = supabase;
+    if (!client || !publicLikeVisitorId) {
+      setIsRestaurantLikesLoading(false);
+      return;
+    }
+
+    const restaurantIds = restaurants.map((restaurant) => restaurant.id);
+    if (!restaurantIds.length) {
+      setRestaurantLikeStats({});
+      setIsRestaurantLikesLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    const loadRestaurantLikes = async () => {
+      setIsRestaurantLikesLoading(true);
+      setRestaurantLikeError("");
+      try {
+        const { data, error: likesError } = await client.rpc(
+          "get_restaurant_like_stats",
+          {
+            p_restaurant_ids: restaurantIds,
+            p_visitor_id: publicLikeVisitorId,
+          },
+        );
+        if (likesError) throw likesError;
+        if (!Array.isArray(data)) {
+          throw new Error("La réponse des mentions J’aime est invalide.");
+        }
+
+        const nextStats: Record<number, { count: number; liked: boolean }> = {};
+        for (const value of data as unknown[]) {
+          if (typeof value !== "object" || value === null) {
+            throw new Error("Une statistique de mentions J’aime est invalide.");
+          }
+          const record = value as Record<string, unknown>;
+          const restaurantId = Number(record.restaurant_id);
+          const count = Number(record.like_count);
+          if (
+            !Number.isSafeInteger(restaurantId) ||
+            !Number.isSafeInteger(count) ||
+            count < 0 ||
+            typeof record.liked !== "boolean"
+          ) {
+            throw new Error("Une statistique de mentions J’aime contient des données invalides.");
+          }
+          nextStats[restaurantId] = { count, liked: record.liked };
+        }
+
+        if (!cancelled) setRestaurantLikeStats(nextStats);
+      } catch (loadError) {
+        if (!cancelled) {
+          setRestaurantLikeError(
+            `Impossible de charger les mentions J’aime : ${
+              loadError instanceof Error ? loadError.message : "erreur inconnue"
+            }`,
+          );
+        }
+      } finally {
+        if (!cancelled) setIsRestaurantLikesLoading(false);
+      }
+    };
+
+    void loadRestaurantLikes();
+    return () => {
+      cancelled = true;
+    };
+  }, [publicLikeVisitorId, restaurants]);
+
+  useEffect(() => {
+    const client = supabase;
+    if (
+      !showRestaurateur ||
+      !currentRestaurant ||
+      restaurantPage !== "dashboard"
+    ) {
+      setRestaurantLikeGrowth([]);
+      setIsRestaurantLikeGrowthLoading(false);
+      setRestaurantLikeGrowthError("");
+      return;
+    }
+    if (!client) {
+      setRestaurantLikeGrowthError(
+        "La connexion à la base de données est indisponible.",
+      );
+      setIsRestaurantLikeGrowthLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    let requestInFlight = false;
+    const loadRestaurantLikeGrowth = async () => {
+      if (requestInFlight) return;
+      requestInFlight = true;
+      setIsRestaurantLikeGrowthLoading(true);
+      setRestaurantLikeGrowthError("");
+
+      try {
+        const { data, error: growthError } = await client.rpc(
+          "get_restaurant_like_growth",
+          {
+            p_restaurant_id: currentRestaurant.id,
+            p_start_date: dashboardStartDate,
+            p_end_date: dashboardEndDate,
+          },
+        );
+        if (growthError) throw growthError;
+        if (!Array.isArray(data)) {
+          throw new Error("La réponse de l’évolution des J’aime est invalide.");
+        }
+
+        const growth = (data as unknown[]).map((value) => {
+          if (typeof value !== "object" || value === null) {
+            throw new Error("Une ligne d’évolution des J’aime est invalide.");
+          }
+          const record = value as Record<string, unknown>;
+          const count = Number(record.like_count);
+          if (
+            typeof record.like_date !== "string" ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(record.like_date) ||
+            !Number.isSafeInteger(count) ||
+            count < 0
+          ) {
+            throw new Error("Une ligne d’évolution des J’aime contient des données invalides.");
+          }
+          return { date: record.like_date, count };
+        });
+
+        if (!cancelled) setRestaurantLikeGrowth(growth);
+      } catch (loadError) {
+        if (!cancelled) {
+          setRestaurantLikeGrowth([]);
+          setRestaurantLikeGrowthError(
+            `Impossible de charger l’évolution des J’aime : ${
+              loadError instanceof Error ? loadError.message : "erreur inconnue"
+            }`,
+          );
+        }
+      } finally {
+        requestInFlight = false;
+        if (!cancelled) setIsRestaurantLikeGrowthLoading(false);
+      }
+    };
+
+    void loadRestaurantLikeGrowth();
+    const intervalId = window.setInterval(() => {
+      void loadRestaurantLikeGrowth();
+    }, 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [
+    currentRestaurant?.id,
+    dashboardEndDate,
+    dashboardStartDate,
+    restaurantPage,
+    showRestaurateur,
+  ]);
 
   useEffect(() => {
     if (!supabase) return;
@@ -1867,6 +2246,22 @@ function App() {
   }, [currentRestaurant?.id, currentRestaurant?.is_suspended, showRestaurateur]);
 
   useEffect(() => {
+    if (!shouldScrollToOrderForm.current || !cartItems.length) return;
+
+    shouldScrollToOrderForm.current = false;
+    const frameId = window.requestAnimationFrame(() => {
+      orderPanelRef.current?.scrollIntoView({
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "auto"
+          : "smooth",
+        block: "start",
+      });
+    });
+
+    return () => window.cancelAnimationFrame(frameId);
+  }, [cartItems]);
+
+  useEffect(() => {
     if (!currentRestaurant) {
       setRestaurantPhoneNumbers([]);
       return;
@@ -2334,6 +2729,88 @@ function App() {
       return !query || restaurant.name.toLowerCase().includes(query);
     });
   }, [homeRestaurantSearch, restaurants]);
+  const toggleRestaurantLike = async (
+    event: ReactMouseEvent<HTMLButtonElement>,
+    restaurant: Restaurant,
+  ) => {
+    event.stopPropagation();
+    const client = supabase;
+    if (!client || !publicLikeVisitorId) {
+      setRestaurantLikeError(
+        "Impossible d’enregistrer votre mention J’aime : connexion à la base de données indisponible.",
+      );
+      return;
+    }
+    if (pendingRestaurantLikeIds.includes(restaurant.id)) return;
+
+    const previous = restaurantLikeStats[restaurant.id] ?? {
+      count: 0,
+      liked: false,
+    };
+    const nextLiked = !previous.liked;
+    if (nextLiked) {
+      setLikeAnimation((current) => ({
+        restaurantId: restaurant.id,
+        key: (current?.key ?? 0) + 1,
+      }));
+    }
+    setRestaurantLikeError("");
+    setPendingRestaurantLikeIds((current) => [...current, restaurant.id]);
+    setRestaurantLikeStats((current) => ({
+      ...current,
+      [restaurant.id]: {
+        count: Math.max(0, previous.count + (nextLiked ? 1 : -1)),
+        liked: nextLiked,
+      },
+    }));
+
+    try {
+      const { data, error: toggleError } = await client.rpc(
+        "toggle_restaurant_like",
+        {
+          p_restaurant_id: restaurant.id,
+          p_visitor_id: publicLikeVisitorId,
+        },
+      );
+      if (toggleError) throw toggleError;
+      if (!Array.isArray(data) || data.length !== 1) {
+        throw new Error("La réponse de la base de données est invalide.");
+      }
+
+      const rawResult: unknown = data[0];
+      if (typeof rawResult !== "object" || rawResult === null || Array.isArray(rawResult)) {
+        throw new Error("La réponse de la base de données est invalide.");
+      }
+      const result = rawResult as Record<string, unknown>;
+      const count = Number(result.like_count);
+      const liked = result.liked;
+      if (
+        !Number.isSafeInteger(count) ||
+        count < 0 ||
+        typeof liked !== "boolean"
+      ) {
+        throw new Error("Le nombre de mentions J’aime reçu est invalide.");
+      }
+      setRestaurantLikeStats((current) => ({
+        ...current,
+        [restaurant.id]: { count, liked },
+      }));
+    } catch (toggleError) {
+      setRestaurantLikeStats((current) => ({
+        ...current,
+        [restaurant.id]: previous,
+      }));
+      setRestaurantLikeError(
+        `Impossible d’enregistrer votre mention J’aime : ${
+          toggleError instanceof Error ? toggleError.message : "erreur inconnue"
+        }`,
+      );
+    } finally {
+      setPendingRestaurantLikeIds((current) =>
+        current.filter((id) => id !== restaurant.id),
+      );
+    }
+  };
   const openAdd = () => {
     setForm(emptyForm);
     setSelected(null);
@@ -2439,12 +2916,12 @@ function App() {
     if (!restaurantId || isLoading) return;
 
     const restaurant = restaurants.find((item) => item.id === restaurantId);
-    if (!restaurant || restaurant.is_suspended || restaurant.status !== "open") {
+    if (!restaurant || restaurant.is_suspended) {
       return;
     }
 
     window.history.replaceState({}, "", window.location.pathname);
-    openPublicMenu(restaurant);
+    void openDetails(restaurant);
   }, [isLoading, restaurants]);
   useEffect(() => {
     const syncPublicRestaurantRoute = () => {
@@ -2482,6 +2959,7 @@ function App() {
     }
     setOrderSuccess("");
     setOrderError("");
+    shouldScrollToOrderForm.current = true;
     setCartItems((current) => {
       const existing = current.find((item) => item.id === dish.id);
       return existing
@@ -3289,7 +3767,7 @@ function App() {
         <div className="restaurant-loading-orb restaurant-loading-orb-two" aria-hidden="true" />
         <section className="restaurant-loading-content" aria-busy="true">
           <span className={`restaurant-loading-logo${siteSettings.logo_data ? " has-custom-logo" : ""}${isSiteSettingsLoading ? " site-brand-loading" : ""}`}>
-            <SiteBrandIcon logoData={siteSettings.logo_data} isLoading={isSiteSettingsLoading} size={46} />
+            <SiteBrandIcon logoData={siteSettings.logo_data} isLoading={isSiteSettingsLoading} size={78} />
           </span>
           <h1>MENU RESTAURANT SOKONE</h1>
           <span className="restaurant-loading-spinner" aria-hidden="true" />
@@ -3530,6 +4008,18 @@ function App() {
           note: "Commandes non finalisées",
         },
         {
+          page: "dashboard",
+          className: "dashboard-stat-likes",
+          icon: <Heart size={20} fill="currentColor" />,
+          label: "J’aime reçus",
+          value: isRestaurantLikesLoading
+            ? "—"
+            : formatLikeCount(restaurantLikeStats[currentRestaurant?.id ?? -1]?.count ?? 0),
+          note: restaurantLikeError
+            ? "Compteur indisponible"
+            : "J’aime reçus au total",
+        },
+        {
           page: "menu",
           icon: <Utensils size={20} />,
           label: "Nombre de plats",
@@ -3579,8 +4069,10 @@ function App() {
         const dayKey = date.toISOString().slice(0, 10);
         return filteredOrders.filter((order) => order.created_at.slice(0, 10) === dayKey).length;
       });
-      const chartMax = Math.max(...chartValues, 1);
-      const chartPoints = chartValues.map((value, index) => `${18 + (index * 604) / Math.max(chartDays.length - 1, 1)},${188 - (value / chartMax) * 148}`).join(" ");
+      const likeGrowthDays = restaurantLikeGrowth.map(
+        ({ date }) => new Date(`${date}T12:00:00`),
+      );
+      const likeGrowthValues = restaurantLikeGrowth.map(({ count }) => count);
       const dashboardPhotoUrl =
         currentRestaurant?.photo_url ||
         restaurants.find((restaurant) => restaurant.id === currentRestaurant?.id)?.photo_url ||
@@ -3876,7 +4368,59 @@ function App() {
                   </button>
                 ))}
               </div>
-              <section className="dashboard-chart-panel"><div className="dashboard-panel-heading"><div><h2>Croissance des commandes</h2><p>Nombre de commandes reçues sur la période sélectionnée.</p></div><BarChart3 size={21} /></div><div className="orders-chart"><svg viewBox="0 0 640 220" role="img" aria-label="Courbe de croissance des commandes"><line x1="18" y1="188" x2="622" y2="188" className="chart-axis" /><polyline points={chartPoints} className="chart-line" /><polygon points={`18,188 ${chartPoints} 622,188`} className="chart-area" />{chartValues.map((value, index) => { const x = 18 + (index * 604) / Math.max(chartDays.length - 1, 1); const y = 188 - (value / chartMax) * 148; return <g key={chartDays[index].toISOString()}><circle cx={x} cy={y} r="4" className="chart-point" /><text x={x} y="210" textAnchor="middle" className="chart-label">{chartDays[index].toLocaleDateString("fr-FR", { day: "2-digit" }).replace("/", "/")}</text><text x={x} y={Math.max(y - 10, 14)} textAnchor="middle" className="chart-value">{value}</text></g>; })}</svg></div></section>
+              <section className="dashboard-chart-panel">
+                <div className="dashboard-panel-heading">
+                  <div>
+                    <h2>Croissance des commandes</h2>
+                    <p>Commandes par jour · période sélectionnée.</p>
+                  </div>
+                  <BarChart3 size={21} />
+                </div>
+                <AnalyticsLineChart
+                  buckets={chartDays}
+                  series={[{
+                    label: dashboardRestaurant?.name ?? "Restaurant",
+                    color: "#e36d38",
+                    values: chartValues,
+                  }]}
+                  label="Croissance quotidienne des commandes du restaurant sur la période sélectionnée"
+                  valueFormat="number"
+                  bucketFormat="date"
+                />
+              </section>
+              <section className="dashboard-chart-panel">
+                <div className="dashboard-panel-heading">
+                  <div>
+                    <h2>Évolution des J’aime</h2>
+                    <p>Total cumulé des J’aime sur la période sélectionnée.</p>
+                  </div>
+                  <Heart size={21} />
+                </div>
+                {isRestaurantLikeGrowthLoading ? (
+                  <LoadingIndicator label="Chargement de l’évolution des J’aime..." />
+                ) : restaurantLikeGrowthError ? (
+                  <p className="notice notice-warning" role="alert">
+                    {restaurantLikeGrowthError}
+                  </p>
+                ) : restaurantLikeGrowth.length ? (
+                  <AnalyticsLineChart
+                    buckets={likeGrowthDays}
+                    series={[{
+                      label: "J’aime cumulés",
+                      color: "#e11d48",
+                      values: likeGrowthValues,
+                    }]}
+                    label="Évolution du nombre total de J’aime reçus par jour sur la période sélectionnée"
+                    valueFormat="number"
+                    bucketFormat="date"
+                    numberUnit={{ singular: "J’aime", plural: "J’aime" }}
+                  />
+                ) : (
+                  <p className="empty-state">
+                    Aucune donnée de J’aime disponible sur cette période.
+                  </p>
+                )}
+              </section>
             </section>
           </div>
         </main>
@@ -5083,24 +5627,93 @@ function App() {
                       <span className="home-restaurant-address">{restaurant.address}</span>
                     </div>
 
-                    <a
-                      className="mt-5 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#facc15] px-3 py-2 text-[14px] font-extrabold text-white shadow-[0_10px_22px_rgba(250,204,21,0.25)] transition hover:bg-[#eab308] disabled:cursor-not-allowed disabled:opacity-50"
-                      href={getRestaurantPublicPath(restaurant)}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        event.preventDefault();
-                        openPublicMenu(restaurant);
-                      }}
-                      aria-disabled={restaurant.status !== "open"}
-                      tabIndex={restaurant.status === "open" ? 0 : -1}
-                    >
-                      {restaurant.status === "open" ? "Voir le menu" : "Menu fermé"}
-                      <ArrowUpRight size={13} />
-                    </a>
+                    <div className="home-restaurant-actions mt-5">
+                      <a
+                        className={`home-restaurant-menu-button inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-2 text-[14px] font-extrabold text-white transition ${
+                          restaurant.status === "open" ? "is-open" : "is-closed"
+                        }`}
+                        href={getRestaurantPublicPath(restaurant)}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          event.preventDefault();
+                          openPublicMenu(restaurant);
+                        }}
+                        aria-disabled={restaurant.status !== "open"}
+                        tabIndex={restaurant.status === "open" ? 0 : -1}
+                      >
+                        {restaurant.status === "open" ? "Voir le menu" : "Menu fermé"}
+                        <ArrowUpRight size={13} />
+                      </a>
+                      <div className="home-restaurant-like">
+                        <button
+                          type="button"
+                          className={`home-restaurant-like-button${
+                            restaurantLikeStats[restaurant.id]?.liked ? " is-liked" : ""
+                          }${
+                            likeAnimation?.restaurantId === restaurant.id
+                              ? " is-animating"
+                              : ""
+                          }`}
+                          onClick={(event) => void toggleRestaurantLike(event, restaurant)}
+                          disabled={
+                            isRestaurantLikesLoading ||
+                            pendingRestaurantLikeIds.includes(restaurant.id)
+                          }
+                          aria-label={`${
+                            restaurantLikeStats[restaurant.id]?.liked
+                              ? "Retirer votre J’aime pour"
+                              : "Aimer"
+                          } ${restaurant.name}`}
+                          aria-pressed={restaurantLikeStats[restaurant.id]?.liked ?? false}
+                          title={
+                            restaurantLikeStats[restaurant.id]?.liked
+                              ? "Retirer votre J’aime"
+                              : "J’aime ce restaurant"
+                          }
+                        >
+                          <Heart
+                            size={18}
+                            fill={
+                              restaurantLikeStats[restaurant.id]?.liked
+                                ? "currentColor"
+                                : "none"
+                            }
+                            aria-hidden="true"
+                          />
+                          {likeAnimation?.restaurantId === restaurant.id && (
+                            <span
+                              className="home-restaurant-like-particles"
+                              key={likeAnimation.key}
+                              aria-hidden="true"
+                            >
+                              {Array.from({ length: 6 }, (_, index) => (
+                                <Heart
+                                  key={index}
+                                  className={`home-restaurant-like-particle particle-${index + 1}`}
+                                  size={10}
+                                  fill="currentColor"
+                                />
+                              ))}
+                            </span>
+                          )}
+                        </button>
+                        <span
+                          className="home-restaurant-like-count"
+                          aria-label={`${restaurantLikeStats[restaurant.id]?.count ?? 0} J’aime`}
+                        >
+                          {formatLikeCount(restaurantLikeStats[restaurant.id]?.count ?? 0)}
+                        </span>
+                      </div>
+                    </div>
                   </div>
                 </article>
               ))}
           </div>
+          {restaurantLikeError && (
+            <p className="home-like-error" role="alert">
+              {restaurantLikeError}
+            </p>
+          )}
         </section>
         <footer className="home-footer">
           <p>
@@ -5138,6 +5751,66 @@ function App() {
                   <div className="public-restaurant-header-content">
                     <div className="eyebrow">RESTAURANT</div>
                     <h2>{selected.name}</h2>
+                    <div className="public-menu-like-row">
+                      <button
+                        type="button"
+                        className={`home-restaurant-like-button${
+                          restaurantLikeStats[selected.id]?.liked ? " is-liked" : ""
+                        }${
+                          likeAnimation?.restaurantId === selected.id
+                            ? " is-animating"
+                            : ""
+                        }`}
+                        onClick={(event) => void toggleRestaurantLike(event, selected)}
+                        disabled={
+                          isRestaurantLikesLoading ||
+                          pendingRestaurantLikeIds.includes(selected.id)
+                        }
+                        aria-label={`${
+                          restaurantLikeStats[selected.id]?.liked
+                            ? "Retirer votre J’aime pour"
+                            : "Aimer"
+                        } ${selected.name}`}
+                        aria-pressed={restaurantLikeStats[selected.id]?.liked ?? false}
+                        title={
+                          restaurantLikeStats[selected.id]?.liked
+                            ? "Retirer votre J’aime"
+                            : "J’aime ce restaurant"
+                        }
+                      >
+                        <Heart
+                          size={18}
+                          fill={
+                            restaurantLikeStats[selected.id]?.liked
+                              ? "currentColor"
+                              : "none"
+                          }
+                          aria-hidden="true"
+                        />
+                        {likeAnimation?.restaurantId === selected.id && (
+                          <span
+                            className="home-restaurant-like-particles"
+                            key={likeAnimation.key}
+                            aria-hidden="true"
+                          >
+                            {Array.from({ length: 6 }, (_, index) => (
+                              <Heart
+                                key={index}
+                                className={`home-restaurant-like-particle particle-${index + 1}`}
+                                size={10}
+                                fill="currentColor"
+                              />
+                            ))}
+                          </span>
+                        )}
+                      </button>
+                      <span
+                        className="home-restaurant-like-count"
+                        aria-label={`${restaurantLikeStats[selected.id]?.count ?? 0} J’aime`}
+                      >
+                        {formatLikeCount(restaurantLikeStats[selected.id]?.count ?? 0)}
+                      </span>
+                    </div>
                   </div>
                   <button
                     className="close-button"
@@ -5189,7 +5862,16 @@ function App() {
                 <div id="public-restaurant-menu" className="public-menu">
                   <h3>Menu du restaurant</h3>
                   {isPublicMenuLoading ? (
-                    <LoadingIndicator label="Chargement du menu du jour..." />
+                    <div className="loading-indicator menu-loading-indicator">
+                      <span className="loading-spinner" aria-hidden="true" />
+                      <span className="restaurant-loading-message menu-loading-message" aria-hidden="true">
+                        {typedMenuLoadingMessage}
+                        <span className="restaurant-loading-caret" aria-hidden="true" />
+                      </span>
+                      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                        {menuLoadingMessages[menuLoadingMessageIndex]}
+                      </span>
+                    </div>
                   ) : publicMenuDishes.length ? (
                     publicMenuDishes.map((dish) => (
                       <div className={`public-menu-item ${dish.available ? "" : "public-menu-item-unavailable"}`} key={dish.id}>
@@ -5226,12 +5908,12 @@ function App() {
                     ))
                   ) : (
                     <p className="empty-state">
-                      Aucun plat n’est affiché aujourd’hui.
+                      Les plats sont en réunion avec le cuisinier. Repasse un peu plus tard !
                     </p>
                   )}
                 </div>
                 {cartItems.length > 0 && selected.subscription_plan !== "visibility" && selected.subscription_plan && (
-                  <form className="order-panel" onSubmit={submitOrder}>
+                  <form ref={orderPanelRef} className="order-panel" onSubmit={submitOrder}>
                     <div className="order-panel-heading">
                       <div className="order-panel-title-wrap">
                         <ShoppingBag size={17} />
@@ -5511,6 +6193,14 @@ function App() {
   };
 
   const renderAdminPage = () => {
+    const totalReviewCount = reviewSummaries.reduce(
+      (total, restaurant) => total + restaurant.reviews.length,
+      0,
+    );
+    const totalRestaurantLikes = restaurants.reduce(
+      (total, restaurant) => total + (restaurantLikeStats[restaurant.id]?.count ?? 0),
+      0,
+    );
     const dashboardMetrics = [
       {
         label: "Restaurants",
@@ -5539,6 +6229,24 @@ function App() {
         detail: "sur 5 étoiles",
         tone: "blue",
         icon: <BarChart3 size={18} />,
+      },
+      {
+        label: "Nombre total d’avis",
+        value: totalReviewCount,
+        detail: "avis reçus par les restaurants",
+        tone: "purple",
+        icon: <ClipboardList size={18} />,
+      },
+      {
+        label: "Nombre total de J’aime",
+        value: isRestaurantLikesLoading || restaurantLikeError
+          ? "—"
+          : totalRestaurantLikes.toLocaleString("fr-FR"),
+        detail: restaurantLikeError
+          ? "Compteur indisponible"
+          : "J’aime cumulés sur tous les restaurants",
+        tone: "orange",
+        icon: <Heart size={18} fill="currentColor" />,
       },
       {
         label: "Restaurants ouverts",
@@ -5806,6 +6514,7 @@ function App() {
                 <th>Restaurant</th>
                 <th>Moyenne</th>
                 <th>Étoiles</th>
+                <th>J’aime</th>
                 <th>Action</th>
               </tr>
             </thead>
@@ -5815,6 +6524,16 @@ function App() {
                   <td><strong>{item.restaurant}</strong></td>
                   <td>{item.average === null ? "Aucun avis" : `${item.average}/5`}</td>
                   <td className="stars-cell">{renderStars(item.average ?? 0)}</td>
+                  <td>
+                    <span className="admin-review-likes">
+                      <Heart size={14} fill="currentColor" aria-hidden="true" />
+                      {isRestaurantLikesLoading
+                        ? "…"
+                        : restaurantLikeError
+                          ? "—"
+                          : (restaurantLikeStats[item.id]?.count ?? 0).toLocaleString("fr-FR")}
+                    </span>
+                  </td>
                   <td>
                     <button
                       className="secondary-button small-button"
@@ -6193,10 +6912,149 @@ function App() {
       );
     };
 
+    const renderQrCodes = () => (
+      <div className="admin-page qr-code-page">
+        <div className="admin-page-header">
+          <div>
+            <span className="eyebrow">ACCÈS RAPIDE AUX MENUS</span>
+            <h1>QR code des restaurants</h1>
+            <p>
+              Scannez un code pour ouvrir directement le menu du restaurant.
+              Les codes des nouveaux restaurants apparaissent automatiquement.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="primary-button qr-code-print-button"
+            onClick={() => window.print()}
+            disabled={!restaurants.length}
+          >
+            <Printer size={16} /> Imprimer les QR codes
+          </button>
+        </div>
+
+        {qrPageError && (
+          <div className="notice notice-warning" role="alert">
+            {qrPageError}
+          </div>
+        )}
+
+        {restaurants.length ? (
+          <div className="qr-code-grid">
+            {restaurants.map((restaurant) => {
+              const qrUrl = getRestaurantQrUrl(restaurant.id);
+              const status = restaurant.is_suspended
+                ? "suspended"
+                : restaurant.status;
+              const fileName =
+                restaurant.name
+                  .normalize("NFD")
+                  .replace(/[\u0300-\u036f]/g, "")
+                  .replace(/[^a-zA-Z0-9]+/g, "-")
+                  .replace(/^-|-$/g, "")
+                  .toLowerCase() || `restaurant-${restaurant.id}`;
+
+              return (
+                <article className="qr-code-card" key={restaurant.id}>
+                  <header className="qr-code-card-heading">
+                    <div className="restaurant-logo">
+                      {restaurant.name.slice(0, 1)}
+                    </div>
+                    <div>
+                      <h2>{restaurant.name}</h2>
+                      <span className={`status-pill status-${status}`}>
+                        {restaurant.is_suspended
+                          ? "Suspendu"
+                          : restaurant.status === "open"
+                            ? "Ouvert"
+                            : "Fermé"}
+                      </span>
+                    </div>
+                  </header>
+                  <div className="qr-code-image">
+                    <QRCodeSVG
+                      id={`restaurant-qrcode-${restaurant.id}`}
+                      value={qrUrl}
+                      size={192}
+                      level="H"
+                      marginSize={4}
+                      title={`QR code du menu de ${restaurant.name}`}
+                    />
+                  </div>
+                  <a
+                    className="qr-code-url"
+                    href={qrUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {qrUrl}
+                  </a>
+                  {restaurant.is_suspended && (
+                    <p className="qr-code-suspended-note">
+                      Le menu est inaccessible tant que le restaurant est suspendu.
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    className="secondary-button qr-code-download-button"
+                    onClick={() => {
+                      const svg = document.getElementById(
+                        `restaurant-qrcode-${restaurant.id}`,
+                      );
+                      if (!(svg instanceof SVGSVGElement)) {
+                        setQrPageError(
+                          `Impossible de préparer le QR code de ${restaurant.name}.`,
+                        );
+                        return;
+                      }
+
+                      try {
+                        const svgCopy = svg.cloneNode(true) as SVGSVGElement;
+                        svgCopy.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+                        const svgContent = new XMLSerializer().serializeToString(svgCopy);
+                        const file = new Blob([svgContent], {
+                          type: "image/svg+xml;charset=utf-8",
+                        });
+                        const downloadUrl = URL.createObjectURL(file);
+                        const link = document.createElement("a");
+                        link.href = downloadUrl;
+                        link.download = `qrcode-${fileName}.svg`;
+                        document.body.appendChild(link);
+                        link.click();
+                        link.remove();
+                        window.setTimeout(
+                          () => URL.revokeObjectURL(downloadUrl),
+                          1000,
+                        );
+                        setQrPageError("");
+                      } catch (downloadError) {
+                        setQrPageError(
+                          `Impossible de télécharger le QR code de ${restaurant.name} : ${
+                            downloadError instanceof Error
+                              ? downloadError.message
+                              : "erreur inconnue"
+                          }`,
+                        );
+                      }
+                    }}
+                  >
+                    <Download size={15} /> Télécharger le QR code
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="empty-state">Aucun restaurant n’a encore été créé.</p>
+        )}
+      </div>
+    );
+
     if (adminPage === "dashboard") return renderDashboard();
     if (adminPage === "restaurants") return renderRestaurants();
     if (adminPage === "menus") return renderMenus();
     if (adminPage === "dish_stats") return renderDishStats();
+    if (adminPage === "qrcode") return renderQrCodes();
     if (adminPage === "views") return renderViews();
     if (adminPage === "orders") return renderOrders();
     if (adminPage === "subscriptions") return renderSubscriptions();
@@ -6259,6 +7117,17 @@ function App() {
             <TrendingUp size={18} /> Statistiques des plats
           </button>
           <button
+            className={`nav-item ${adminPage === "qrcode" ? "nav-item-active" : ""}`}
+            onClick={() => {
+              setQrPageError("");
+              setAdminPage("qrcode");
+              setAdminPanel(null);
+              setMobileNav(false);
+            }}
+          >
+            <QrCode size={18} /> QR code
+          </button>
+          <button
             className={`nav-item ${adminPage === "orders" ? "nav-item-active" : ""}`}
             onClick={() => {
               setAdminPage("orders");
@@ -6314,6 +7183,9 @@ function App() {
               setSiteSettingsDraft(siteSettings);
               setSiteSettingsError("");
               setSiteSettingsMessage("");
+              setRestaurantOrderDraft(restaurants.map((restaurant) => restaurant.id));
+              setRestaurantOrderError("");
+              setRestaurantOrderMessage("");
               setAdminPanel("settings");
               setMobileNav(false);
             }}
@@ -6485,6 +7357,75 @@ function App() {
                   </button>
                 </div>
               </form>
+              <section className="site-settings-card restaurant-order-settings" aria-labelledby="restaurant-order-title">
+                <div>
+                  <span className="eyebrow">ACCUEIL</span>
+                  <h2 id="restaurant-order-title">Ordre des restaurants</h2>
+                  <p>Choisissez l’ordre d’affichage des restaurants sur la page d’accueil.</p>
+                </div>
+                {restaurantOrderError && (
+                  <div className="notice notice-warning" role="alert">{restaurantOrderError}</div>
+                )}
+                {restaurantOrderMessage && (
+                  <div className="notice" role="status">{restaurantOrderMessage}</div>
+                )}
+                {restaurants.length === 0 ? (
+                  <p className="restaurant-order-empty">Aucun restaurant à réorganiser.</p>
+                ) : (
+                  <ol className="restaurant-order-list">
+                    {restaurantOrderDraft.map((id, index) => {
+                      const restaurant = restaurants.find((item) => item.id === id);
+                      if (!restaurant) return null;
+                      return (
+                        <li
+                          className="restaurant-order-item"
+                          key={restaurant.id}
+                          ref={(element) => {
+                            if (element) {
+                              restaurantOrderItemRefs.current.set(restaurant.id, element);
+                            } else {
+                              restaurantOrderItemRefs.current.delete(restaurant.id);
+                            }
+                          }}
+                        >
+                          <span className="restaurant-order-position">{index + 1}</span>
+                          <strong>{restaurant.name}</strong>
+                          <div className="restaurant-order-controls">
+                            <button
+                              className="secondary-button"
+                              type="button"
+                              onClick={() => moveRestaurantInOrder(restaurant.id, -1)}
+                              disabled={isSavingRestaurantOrder || isLoading || index === 0}
+                              aria-label={`Monter ${restaurant.name}`}
+                            >
+                              Monter
+                            </button>
+                            <button
+                              className="secondary-button"
+                              type="button"
+                              onClick={() => moveRestaurantInOrder(restaurant.id, 1)}
+                              disabled={isSavingRestaurantOrder || isLoading || index === restaurantOrderDraft.length - 1}
+                              aria-label={`Descendre ${restaurant.name}`}
+                            >
+                              Descendre
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+                <div className="site-settings-actions">
+                  <button
+                    className="primary-button"
+                    type="button"
+                    onClick={() => void saveRestaurantOrder()}
+                    disabled={isSavingRestaurantOrder || isLoading || !supabase}
+                  >
+                    {isSavingRestaurantOrder ? "Enregistrement..." : "Enregistrer l’ordre"}
+                  </button>
+                </div>
+              </section>
             </section>
           ) : (
             <>

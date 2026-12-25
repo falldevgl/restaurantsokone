@@ -10,6 +10,9 @@ type AnalyticsLineChartProps = {
   buckets: Date[];
   series: AnalyticsLineSeries[];
   label: string;
+  valueFormat?: "duration" | "number";
+  bucketFormat?: "time" | "date";
+  numberUnit?: { singular: string; plural: string };
 };
 
 type Point = { x: number; y: number };
@@ -37,6 +40,9 @@ export function AnalyticsLineChart({
   buckets,
   series,
   label,
+  valueFormat = "duration",
+  bucketFormat = "time",
+  numberUnit = { singular: "commande", plural: "commandes" },
 }: AnalyticsLineChartProps) {
   const gradientId = `analytics-fill-${useId().replace(/:/g, "")}`;
   const [hoveredPoint, setHoveredPoint] = useState<{
@@ -52,8 +58,27 @@ export function AnalyticsLineChart({
   const plotWidth = width - left - right;
   const plotHeight = height - top - bottom;
   const maxValue = Math.max(0, ...series.flatMap((item) => item.values));
-  const axisMax = maxValue > 0 ? maxValue * 1.12 : 1;
-  const ticks = Array.from({ length: 5 }, (_, index) => (axisMax * index) / 4);
+  const numberTickStep = Math.max(1, Math.ceil(maxValue / 4));
+  const axisMax =
+    valueFormat === "number"
+      ? Math.max(
+          numberTickStep,
+          Math.ceil(maxValue / numberTickStep) * numberTickStep,
+        )
+      : maxValue > 0
+        ? maxValue * 1.12
+        : 1;
+  const ticks =
+    valueFormat === "number"
+      ? Array.from(
+          { length: Math.floor(axisMax / numberTickStep) + 1 },
+          (_, index) => index * numberTickStep,
+        )
+      : Array.from({ length: 5 }, (_, index) => (axisMax * index) / 4);
+  const formatAxisValue = (value: number) =>
+    valueFormat === "number"
+      ? Math.round(value).toLocaleString("fr-FR")
+      : formatMinuteTick(value);
   const x = (index: number) =>
     left + (index * plotWidth) / Math.max(buckets.length - 1, 1);
   const y = (value: number) => top + plotHeight - (value / axisMax) * plotHeight;
@@ -111,6 +136,12 @@ export function AnalyticsLineChart({
   const hoveredDuration = hoveredSeconds >= 60
     ? `${Math.floor(hoveredSeconds / 60)} min ${hoveredSeconds % 60} s`
     : `${hoveredSeconds} s`;
+  const hoveredMetric =
+    valueFormat === "number"
+      ? `${Math.round(hoveredValue).toLocaleString("fr-FR")} ${
+          Math.round(hoveredValue) === 1 ? numberUnit.singular : numberUnit.plural
+        }`
+      : hoveredDuration;
   const tooltipWidth = 232;
   const tooltipHeight = 76;
   const hoveredX = hoveredPoint ? x(hoveredPoint.index) : 0;
@@ -165,7 +196,7 @@ export function AnalyticsLineChart({
                 textAnchor="end"
                 className="analytics-chart-axis-label"
               >
-                {formatMinuteTick(tick)}
+                {formatAxisValue(tick)}
               </text>
             </g>
           );
@@ -228,10 +259,15 @@ export function AnalyticsLineChart({
                 className="analytics-chart-tooltip-box"
               />
               <text x="12" y="20" className="analytics-chart-tooltip-time">
-                {buckets[hoveredPoint.index].toLocaleTimeString("fr-FR", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
+                {bucketFormat === "date"
+                  ? buckets[hoveredPoint.index].toLocaleDateString("fr-FR", {
+                      day: "2-digit",
+                      month: "short",
+                    })
+                  : buckets[hoveredPoint.index].toLocaleTimeString("fr-FR", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
               </text>
               <text
                 x="12"
@@ -242,7 +278,7 @@ export function AnalyticsLineChart({
                 {hoveredLabel}
               </text>
               <text x="12" y="62" className="analytics-chart-tooltip-value">
-                {hoveredDuration}
+                {hoveredMetric}
               </text>
             </g>
           </g>
@@ -257,10 +293,15 @@ export function AnalyticsLineChart({
               textAnchor="middle"
               className="analytics-chart-axis-label"
             >
-              {bucket.toLocaleTimeString("fr-FR", {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
+              {bucketFormat === "date"
+                ? bucket.toLocaleDateString("fr-FR", {
+                    day: "2-digit",
+                    month: "2-digit",
+                  })
+                : bucket.toLocaleTimeString("fr-FR", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
             </text>
           ) : null,
         )}
