@@ -1,5 +1,6 @@
 import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { AnalyticsLineChart, type AnalyticsLineSeries } from "./AnalyticsLineChart";
+import { getRestaurantPublicPath } from "./lib/restaurant-url";
 import {
   Activity,
   ArrowUpRight,
@@ -2421,8 +2422,59 @@ function App() {
   };
   const openPublicMenu = (restaurant: Restaurant) => {
     if (restaurant.status !== "open" || restaurant.is_suspended) return;
+    const publicPath = getRestaurantPublicPath(restaurant);
+    if (window.location.pathname !== publicPath) {
+      window.history.pushState(
+        { publicRestaurantId: restaurant.id },
+        "",
+        publicPath,
+      );
+    }
     void openDetails(restaurant);
   };
+  useEffect(() => {
+    const restaurantId = Number(
+      new URLSearchParams(window.location.search).get("restaurant_id"),
+    );
+    if (!restaurantId || isLoading) return;
+
+    const restaurant = restaurants.find((item) => item.id === restaurantId);
+    if (!restaurant || restaurant.is_suspended || restaurant.status !== "open") {
+      return;
+    }
+
+    window.history.replaceState({}, "", window.location.pathname);
+    openPublicMenu(restaurant);
+  }, [isLoading, restaurants]);
+  useEffect(() => {
+    const syncPublicRestaurantRoute = () => {
+      const match = window.location.pathname.match(/^\/restaurants\/(\d+)\/?$/);
+      if (!match) {
+        if (modal === "details" && !showRestaurateur) setModal(null);
+        return;
+      }
+
+      const restaurantId = Number(match[1]);
+      const restaurant = restaurants.find((item) => item.id === restaurantId);
+      if (restaurant && restaurant.status === "open" && !restaurant.is_suspended) {
+        void openDetails(restaurant);
+      } else {
+        setModal(null);
+      }
+    };
+
+    window.addEventListener("popstate", syncPublicRestaurantRoute);
+    return () => window.removeEventListener("popstate", syncPublicRestaurantRoute);
+  }, [modal, restaurants, showRestaurateur]);
+  useEffect(() => {
+    if (
+      showHome &&
+      modal !== "details" &&
+      /^\/restaurants\/\d+\/?$/.test(window.location.pathname)
+    ) {
+      window.history.replaceState({}, "", "/");
+    }
+  }, [modal, showHome]);
   const addToCart = (dish: Dish) => {
     if ((selected?.subscription_plan ?? "visibility") === "visibility") {
       setOrderError("La commande en ligne n’est pas disponible pour ce restaurant.");
@@ -5031,17 +5083,20 @@ function App() {
                       <span className="home-restaurant-address">{restaurant.address}</span>
                     </div>
 
-                    <button
+                    <a
                       className="mt-5 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#facc15] px-3 py-2 text-[14px] font-extrabold text-white shadow-[0_10px_22px_rgba(250,204,21,0.25)] transition hover:bg-[#eab308] disabled:cursor-not-allowed disabled:opacity-50"
+                      href={getRestaurantPublicPath(restaurant)}
                       onClick={(event) => {
                         event.stopPropagation();
+                        event.preventDefault();
                         openPublicMenu(restaurant);
                       }}
-                      disabled={restaurant.status !== "open"}
+                      aria-disabled={restaurant.status !== "open"}
+                      tabIndex={restaurant.status === "open" ? 0 : -1}
                     >
                       {restaurant.status === "open" ? "Voir le menu" : "Menu fermé"}
                       <ArrowUpRight size={13} />
-                    </button>
+                    </a>
                   </div>
                 </article>
               ))}
