@@ -138,7 +138,7 @@ for (const restaurant of publicRestaurants) {
     ? `Découvrez ${restaurant.name} à Sokone et son menu du jour : ${dishText}.`
     : `Découvrez le restaurant ${restaurant.name} à Sokone, son adresse et son menu du jour.`;
   const photoUrl = encodeImageUrl(restaurant.photo_url);
-  const image = photoUrl || `${siteUrl}/open-graph-logo.png`;
+  const image = photoUrl || `${siteUrl}/open-graph-logo.png?v=2`;
   const statusLabel = restaurant.status === "Ouvert" ? "Ouvert" : "Fermé";
   const mapUrl =
     typeof restaurant.position === "string" &&

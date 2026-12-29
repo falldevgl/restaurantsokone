@@ -331,6 +331,14 @@ const orderStatuses = [
   "Annulée",
 ] as const;
 const orderProgressStatuses = orderStatuses.filter((status) => status !== "Annulée");
+const trackingStatusMessages: Record<string, string> = {
+  "En attente": "Le restaurant a reçu votre commande. Il va la vérifier.",
+  Confirmée: "Le restaurant a accepté votre commande.",
+  "En préparation": "Le restaurant prépare vos plats.",
+  Prête: "Votre commande est prête. Le restaurant finalise la remise.",
+  Livrée: "Votre commande est terminée. Bon appétit !",
+  Annulée: "Cette commande a été annulée. Contactez le restaurant si vous avez des questions.",
+};
 const ADMIN_EMAIL = "lamine180903@gmail.com";
 const ADMIN_PASSWORD = "Lamine180903";
 const RESTAURANT_CREDENTIALS_KEY = "sokone-restaurant-credentials";
@@ -725,6 +733,7 @@ function App() {
   const [trackedOrder, setTrackedOrder] = useState<{
     id: number;
     restaurantName: string;
+    restaurantPhones: string[];
     status: string;
     total_amount: number;
     created_at: string;
@@ -3052,6 +3061,7 @@ function App() {
     setTrackedOrder({
       id: order.id,
       restaurantName: selected.name,
+      restaurantPhones: parsePhoneEntries(selected.phone).map(({ number }) => number),
       status: order.status ?? "En attente",
       total_amount: Number(order.total_amount ?? totalAmount),
       created_at: order.created_at ?? new Date().toISOString(),
@@ -3160,13 +3170,14 @@ function App() {
       const itemNames = new Map((menuItems ?? []).map((item) => [item.id, item.name]));
       const { data: restaurant } = await supabase
         .from("restaurants")
-        .select("name")
+        .select("name, phone")
         .eq("id", data.restaurant_id)
         .maybeSingle();
       const nextRating = data.rating ? Number(data.rating) : null;
       setTrackedOrder({
         id: data.id,
         restaurantName: restaurant?.name ?? "Restaurant",
+        restaurantPhones: parsePhoneEntries(restaurant?.phone ?? "").map(({ number }) => number),
         status: data.status,
         total_amount: Number(data.total_amount),
         created_at: data.created_at,
@@ -4665,24 +4676,22 @@ function App() {
                 </div>
               </div>
               {error && <div className="notice notice-warning" role="alert">{error}</div>}
-              <div className="expenses-layout">
-                <div className="expenses-list-panel" style={{ width: "100%" }}>
-                  {isReviewsLoading ? (
-                    <LoadingIndicator label="Chargement des avis..." />
-                  ) : filteredReviews.length ? (
-                    filteredReviews.map((review) => (
-                      <article key={review.id} style={{ display: "flex", flexDirection: "column", gap: 6, padding: "12px 0", borderBottom: "1px solid #f3e7dc" }}>
-                        <div style={{ fontSize: 24, letterSpacing: 2, color: "#f59e0b" }}>
-                          {"★".repeat(review.rating)}{review.rating < 5 ? "☆".repeat(5 - review.rating) : ""}
-                        </div>
-                        <strong style={{ fontSize: 16 }}>{review.dish_name}</strong>
-                        <span style={{ fontSize: 15, lineHeight: 1.5, color: "#374151" }}>{review.review || "Très bon, je recommande !"}</span>
-                      </article>
-                    ))
-                  ) : (
-                    <p className="empty-state">Aucun avis client enregistré pour cette période.</p>
-                  )}
-                </div>
+              <div className="restaurant-review-list">
+                {isReviewsLoading ? (
+                  <LoadingIndicator label="Chargement des avis..." />
+                ) : filteredReviews.length ? (
+                  filteredReviews.map((review) => (
+                    <article key={review.id} className="restaurant-review-card">
+                      <div className="restaurant-review-stars" role="img" aria-label={`${review.rating} sur 5 étoiles`}>
+                        {"★".repeat(review.rating)}{review.rating < 5 ? "☆".repeat(5 - review.rating) : ""}
+                      </div>
+                      <strong className="restaurant-review-dish">{review.dish_name}</strong>
+                      <span className="restaurant-review-comment">{review.review || "Très bon, je recommande !"}</span>
+                    </article>
+                  ))
+                ) : (
+                  <p className="empty-state">Aucun avis client enregistré pour cette période.</p>
+                )}
               </div>
             </section>
           </div>
@@ -5021,18 +5030,6 @@ function App() {
                 </div>
               </div>
               <div className="stat-card">
-                <div className="stat-icon stat-icon-green">
-                  <Check size={20} />
-                </div>
-                <div>
-                  <span>Plats en rupture</span>
-                  <strong>
-                    {dishes.filter((dish) => !dish.available).length}
-                  </strong>
-                  <small className="muted-stat">Hors stock</small>
-                </div>
-              </div>
-              <div className="stat-card">
                 <div className="stat-icon stat-icon-amber">
                   <CalendarDays size={20} />
                 </div>
@@ -5064,7 +5061,7 @@ function App() {
                 {isDishesLoading ? (
                   <LoadingIndicator label="Chargement des plats..." />
                 ) : dishes.length ? dishes.map((dish) => (
-                  <article className={`dish-row ${dish.today ? "dish-row-in-today" : ""}`} key={dish.id}>
+                  <article className="dish-row" key={dish.id}>
                     <div className="dish-image">
                       {dish.photo_url ? (
                         <img src={dish.photo_url} alt={`Photo de ${dish.name}`} loading="lazy" decoding="async" />
@@ -5081,11 +5078,14 @@ function App() {
                     </div>
                     <div className="row-actions">
                       <button
-                        className="availability-button"
-                        onClick={() => toggleToday(dish)}
-                        disabled={dish.today}
+                        type="button"
+                        className={`menu-day-switch${dish.today ? " is-active" : ""}`}
+                        role="switch"
+                        aria-checked={dish.today}
+                        aria-label={`${dish.today ? "Retirer" : "Ajouter"} ${dish.name} du menu du jour`}
+                        onClick={() => void toggleToday(dish)}
                       >
-                        Disponible
+                        <span />
                       </button>
                       <div className="dish-icon-actions">
                         <button
@@ -5112,8 +5112,7 @@ function App() {
                 <div>
                   <h2>Menu du jour</h2>
                   <p>
-                    Seuls les plats disponibles et sélectionnés sont visibles
-                    par vos clients.
+                    Voici les plats proposés aujourd’hui.
                   </p>
                 </div>
                 <span className="today-date">
@@ -5138,23 +5137,7 @@ function App() {
                           <strong>{dish.name}</strong>
                           <b>{dish.price.toLocaleString("fr-FR")} FCFA</b>
                         </div>
-                        <span>{dish.description}</span>
-                      </div>
-                      <div className="today-actions">
-                        <button
-                          className={dish.available ? "" : "today-action-active"}
-                          onClick={() => toggleDish(dish)}
-                        >
-                          {dish.available ? "Rupture" : "Disponible"}
-                        </button>
-                        <button
-                          className="icon-action danger-action"
-                          onClick={() => toggleToday(dish)}
-                          aria-label={`Retirer ${dish.name} du menu du jour`}
-                          title="Retirer du menu du jour"
-                        >
-                          <X size={17} />
-                        </button>
+                        {dish.description && <span>{dish.description}</span>}
                       </div>
                     </div>
                   ))
@@ -5345,6 +5328,11 @@ function App() {
   }
 
   if (showOrders) {
+    const trackedStatusIndex = trackedOrder
+      ? orderProgressStatuses.indexOf(
+          trackedOrder.status as (typeof orderProgressStatuses)[number],
+        )
+      : -1;
     return (
       <main className="orders-page">
         <header className={`home-page-header orders-tracking-header flex items-center justify-between${isHomeHeaderCompact ? " is-compact" : ""}`}>
@@ -5374,47 +5362,149 @@ function App() {
           />
         </header>
         <section className="orders-page-content">
-          {orderNumber && (
+          {orderNumber && !trackedOrder && (
             <div className="order-confirmation" role="status">
               <div className="order-confirmation-icon"><Check size={22} /></div>
-              <div>
-                <h1>Commande enregistrée !</h1>
-                <p>Votre numéro de commande est :</p>
-                <div className="order-number-row">
-                  <strong>{orderNumber}</strong>
-                  <button type="button" onClick={copyOrderNumber} aria-label="Copier le numéro de commande">
-                    <Copy size={14} /> {numberCopied ? "Copié" : "Copier"}
-                  </button>
-                </div>
-                <span>Gardez ce numéro ou copiez-le pour suivre votre commande plus tard.</span>
+              <div className="order-confirmation-copy">
+                <p>Votre commande est enregistrée sous le numéro <strong>{orderNumber}</strong>.</p>
+                <button type="button" onClick={copyOrderNumber} aria-label="Copier le numéro de commande">
+                  <Copy size={14} /> {numberCopied ? "Copié" : "Copier"}
+                </button>
               </div>
             </div>
           )}
           <div className="order-tracking-panel">
-            <div className="eyebrow text-orange-500">SUIVI DE COMMANDE</div>
-            <h2>Retrouvez votre commande</h2>
-            <p>Entrez votre numéro de commande et le téléphone utilisé pour vérifier son état.</p>
-            <form className="tracking-form" onSubmit={trackOrder}>
-              <label>
-                Entrez votre numéro de commande
-                <input value={trackingNumber} onChange={(event) => setTrackingNumber(event.target.value)} placeholder="Exemple : SM-2847" required />
-              </label>
-              <label>
-                Numéro de téléphone
-                <input type="tel" inputMode="numeric" autoComplete="tel" value={trackingPhone} onChange={(event) => setTrackingPhone(event.target.value.replace(/[^0-9 ]/g, ""))} placeholder="7X XXX XX XX" pattern="7[0-9](?: ?[0-9]){7}" title="Entrez le numéro utilisé lors de la commande" required />
-              </label>
-              <button className="order-submit-button" type="submit" disabled={trackingLoading || !supabase}>
-                {trackingLoading ? "Recherche..." : "Suivre la commande"}
-              </button>
-            </form>
-            {trackingError && <p className="order-error">{trackingError}</p>}
+            {!trackedOrder && (
+              <>
+                <div className="order-tracking-heading">
+                  <span className="order-tracking-heading-icon"><ShoppingBag size={21} /></span>
+                  <div>
+                    <h2>Suivre ma commande</h2>
+                  </div>
+                </div>
+                <form className="tracking-form" onSubmit={trackOrder}>
+                  <label>
+                    <span>Numéro de commande</span>
+                    <input
+                      autoComplete="off"
+                      value={trackingNumber}
+                      onChange={(event) => setTrackingNumber(event.target.value.toUpperCase())}
+                      placeholder="SM-2847"
+                      required
+                    />
+                  </label>
+                  <label>
+                    <span>Téléphone utilisé pour la commande</span>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      autoComplete="tel"
+                      value={trackingPhone}
+                      onChange={(event) => setTrackingPhone(event.target.value.replace(/[^0-9 ]/g, ""))}
+                      placeholder="77 123 45 67"
+                      pattern="7[0-9](?: ?[0-9]){7}"
+                      title="Entrez les 9 chiffres du numéro utilisé lors de la commande"
+                      required
+                    />
+                  </label>
+                  <button className="order-submit-button tracking-submit-button" type="submit" disabled={trackingLoading || !supabase}>
+                    {trackingLoading ? <><span className="tracking-button-spinner" aria-hidden="true" /> Recherche de votre commande...</> : <><Search size={18} /> Voir ma commande</>}
+                  </button>
+                </form>
+                {!supabase && <p className="order-error" role="alert">Le suivi est momentanément indisponible. Réessayez un peu plus tard.</p>}
+                {trackingError && <p className="order-error tracking-error" role="alert">{trackingError}</p>}
+              </>
+            )}
             {trackedOrder && (
-              <div className="tracked-order-result tracked-order-details">
-                <div className="tracked-order-restaurant"><span>Restaurant</span><strong>{trackedOrder.restaurantName}</strong></div>
-                <div><span>Commande</span><strong>{`SM-${String(trackedOrder.id).padStart(4, "0")}`}</strong></div>
-                <div><span>Statut</span><strong className="tracked-order-status">{trackedOrder.status}</strong></div>
-                <div><span>Total</span><strong>{trackedOrder.total_amount.toLocaleString("fr-FR")} FCFA</strong></div>
-                <section className="tracked-order-items"><h3>Détails de la commande</h3>{trackedOrder.items.length ? trackedOrder.items.map((item, index) => <div className="tracked-order-item" key={`${item.name}-${index}`}><strong>{item.quantity} × {item.name}</strong><b>{(item.quantity * item.unit_price).toLocaleString("fr-FR")} FCFA</b></div>) : <p>Aucun détail disponible pour cette commande.</p>}{trackedOrder.notes && <div className="tracked-order-note"><span>Note</span><p>{trackedOrder.notes}</p></div>}</section>
+              <div className="tracked-order-result tracked-order-details" aria-live="polite">
+                <button
+                  className="tracking-new-search-button"
+                  type="button"
+                  onClick={() => {
+                    setTrackedOrder(null);
+                    setTrackingError("");
+                  }}
+                >
+                  <Search size={15} /> Suivre une autre commande
+                </button>
+                {trackedOrder.status === "Annulée" ? (
+                  <section className="tracked-order-cancellation">
+                    <h2>Commande annulée</h2>
+                    <p>
+                      La commande que vous avez effectuée a été annulée. Pour plus d’informations,
+                      contactez le restaurant <strong>{trackedOrder.restaurantName}</strong>.
+                    </p>
+                    {trackedOrder.restaurantPhones.length ? (
+                      <div className="tracked-order-cancellation-phones" aria-label="Téléphones du restaurant">
+                        {trackedOrder.restaurantPhones.map((number, index) => (
+                          <a href={`tel:${getTelephoneHref(number)}`} key={`${number}-${index}`}>
+                            <Phone size={17} />
+                            <span>{number}</span>
+                          </a>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="tracked-order-no-phone">
+                        Aucun numéro de téléphone n’est renseigné pour ce restaurant.
+                      </p>
+                    )}
+                  </section>
+                ) : (
+                  <>
+                <div className="tracked-order-result-heading">
+                  <div>
+                    <span>Votre commande</span>
+                    <strong>{`SM-${String(trackedOrder.id).padStart(4, "0")}`}</strong>
+                  </div>
+                  <span className={`tracked-order-status-badge${trackedOrder.status === "Annulée" ? " is-cancelled" : trackedOrder.status === "Livrée" ? " is-delivered" : ""}`}>
+                    {trackedOrder.status}
+                  </span>
+                </div>
+                <p className="tracked-order-status-message">
+                  {trackingStatusMessages[trackedOrder.status] ?? "Le statut de votre commande sera bientôt mis à jour."}
+                </p>
+                {trackedOrder.status === "Annulée" ? (
+                  <div className="tracked-order-cancelled-help">
+                    <CircleHelp size={18} />
+                    <span>Pour en savoir plus, contactez directement le restaurant.</span>
+                  </div>
+                ) : (
+                  <ol className="tracked-order-progress" aria-label={`Avancement : ${trackedOrder.status}`}>
+                    {orderProgressStatuses.map((status, index) => {
+                      const isComplete = trackedStatusIndex >= 0 && index < trackedStatusIndex;
+                      const isCurrent = index === trackedStatusIndex;
+                      return (
+                        <li
+                          key={status}
+                          className={`${isComplete ? "is-complete" : ""}${isCurrent ? " is-current" : ""}`}
+                          aria-current={isCurrent ? "step" : undefined}
+                        >
+                          <span className="tracked-order-progress-dot">
+                            {isComplete ? <Check size={13} /> : index + 1}
+                          </span>
+                          <span>{status}</span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+                <div className="tracked-order-summary">
+                  <div><span>Restaurant</span><strong>{trackedOrder.restaurantName}</strong></div>
+                  <div><span>Total de la commande</span><strong>{trackedOrder.total_amount.toLocaleString("fr-FR")} FCFA</strong></div>
+                  <div><span>Date</span><strong>{new Date(trackedOrder.created_at).toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" })}</strong></div>
+                </div>
+                <section className="tracked-order-items">
+                  <h3>Vos plats</h3>
+                  {trackedOrder.items.length ? trackedOrder.items.map((item, index) => (
+                    <div className="tracked-order-item" key={`${item.name}-${index}`}>
+                      <strong>{item.quantity} × {item.name}</strong>
+                      <b>{(item.quantity * item.unit_price).toLocaleString("fr-FR")} FCFA</b>
+                    </div>
+                  )) : <p>Aucun détail disponible pour cette commande.</p>}
+                  {trackedOrder.notes && <div className="tracked-order-note"><span>Votre note au restaurant</span><p>{trackedOrder.notes}</p></div>}
+                </section>
+                  </>
+                )}
                 {trackedOrder.status === "Livrée" && trackedOrder.rating === null && !ratingSubmitted && (
                   <section className="order-review-panel">
                     <h3>Votre avis</h3>
@@ -6453,7 +6543,7 @@ function App() {
                               </span>
                               <button
                                 type="button"
-                                className={`admin-menu-switch${dish.today ? " is-active" : ""}`}
+                                className={`menu-day-switch${dish.today ? " is-active" : ""}`}
                                 role="switch"
                                 aria-checked={dish.today}
                                 aria-label={`${dish.today ? "Retirer" : "Ajouter"} ${dish.name} du menu du jour de ${restaurant.name}`}
