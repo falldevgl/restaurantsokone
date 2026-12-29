@@ -3993,14 +3993,12 @@ function App() {
           icon: <CircleDollarSign size={20} />,
           label: "Chiffre d’affaires",
           value: `${turnover.toLocaleString("fr-FR")} FCFA`,
-          note: "Commandes confirmées + dettes réglées",
         },
         {
           page: "orders",
           icon: <ClipboardList size={20} />,
           label: "Nombre de commandes",
           value: String(filteredOrders.length),
-          note: "Commandes de la période sélectionnée",
         },
         {
           page: "orders",
@@ -4008,7 +4006,6 @@ function App() {
           icon: <TrendingUp size={20} />,
           label: "Commandes livrées",
           value: String(deliveredOrders.length),
-          note: `${deliveredOrders.reduce((total, order) => total + order.total_amount, 0).toLocaleString("fr-FR")} FCFA livrés`,
         },
         {
           page: "orders",
@@ -4016,7 +4013,6 @@ function App() {
           icon: <X size={20} />,
           label: "Commandes annulées",
           value: String(cancelledOrders.length),
-          note: "Commandes non finalisées",
         },
         {
           page: "dashboard",
@@ -4026,37 +4022,30 @@ function App() {
           value: isRestaurantLikesLoading
             ? "—"
             : formatLikeCount(restaurantLikeStats[currentRestaurant?.id ?? -1]?.count ?? 0),
-          note: restaurantLikeError
-            ? "Compteur indisponible"
-            : "J’aime reçus au total",
         },
         {
           page: "menu",
           icon: <Utensils size={20} />,
           label: "Nombre de plats",
           value: String(dishes.length),
-          note: "Plats enregistrés dans le menu",
         },
         {
           page: "reviews",
           icon: <Star size={20} />,
           label: "Moyenne des avis",
           value: averageRating === null ? "—" : `${averageRating.toFixed(1)} / 5`,
-          note: `${restaurantReviews.length} avis au total`,
         },
         {
           page: "expenses",
           icon: <WalletCards size={20} />,
           label: "Total des dépenses",
           value: `${totalExpenses.toLocaleString("fr-FR")} FCFA`,
-          note: `${restaurantExpenses.length} dépense${restaurantExpenses.length === 1 ? "" : "s"} enregistrée${restaurantExpenses.length === 1 ? "" : "s"}`,
         },
         {
           page: "debts",
           icon: <WalletCards size={20} />,
           label: "Dettes en cours",
           value: String(unpaidDebts.length),
-          note: "Dettes restant à régler",
         },
         {
           page: "debts",
@@ -4064,7 +4053,6 @@ function App() {
           icon: <CalendarDays size={20} />,
           label: "Dettes à échéance",
           value: String(debtsDue),
-          note: "À régler aujourd’hui ou en retard",
         },
       ] as const;
       const startDate = normalizedStart ?? new Date();
@@ -4374,7 +4362,6 @@ function App() {
                     <div>
                       <span>{metric.label}</span>
                       <strong>{metric.value}</strong>
-                      <small>{metric.note}</small>
                     </div>
                   </button>
                 ))}
@@ -5626,7 +5613,7 @@ function App() {
         </header>
 
         <section className="home-page-content mx-auto max-w-6xl w-full px-6 pb-10 pt-4 sm:px-12 sm:pt-6">
-          <div className="home-intro-block relative mb-4 overflow-hidden rounded-[26px] border border-orange-200 bg-[radial-gradient(circle_at_top_left,_rgba(239,68,68,0.18),transparent_28%),radial-gradient(circle_at_bottom_right,_rgba(250,204,21,0.18),transparent_22%),linear-gradient(135deg,_#fff1ee_0%,_#fff6eb_30%,_#fff9d7_100%)] p-4 shadow-[0_24px_60px_rgba(15,23,42,0.06)] sm:p-6">
+          <div className="home-intro-block relative mb-4 overflow-hidden rounded-[26px] border p-4 shadow-[0_24px_60px_rgba(15,23,42,0.12)] sm:p-6">
             <div className="home-food-illustrations" aria-hidden="true">
               {foodIllustrationLayout.map((position, index) => {
                 const FoodIcon = foodIcons[index % foodIcons.length];
@@ -5643,10 +5630,10 @@ function App() {
                 );
               })}
             </div>
-            <h2 className="relative z-10 max-w-2xl bg-gradient-to-r from-red-500 via-orange-500 to-yellow-500 bg-clip-text font-[Manrope] text-xl font-black leading-tight text-transparent sm:text-[1.8rem]">
+            <h2 className="relative z-10 max-w-2xl font-[Manrope] text-xl font-black leading-tight text-white drop-shadow-sm sm:text-[1.8rem]">
               {siteSettings.home_title}
             </h2>
-            <p className="relative z-10 mt-2 max-w-2xl text-xs leading-6 text-slate-600 sm:text-sm">
+            <p className="relative z-10 mt-2 max-w-2xl text-xs leading-6 text-white/90 sm:text-sm">
               {siteSettings.home_subtitle}
             </p>
           </div>
